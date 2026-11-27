@@ -166,4 +166,16 @@ def g:StartLangServerWithFile(fname: string): bool
   return serverStatus
 enddef
 
+# Check that the language server executable "name" is installed.  For the test
+# files whose tests start the language servers themselves.  Like
+# g:StartLangServerWithFile(), reports a failure and exits Vim when it is not.
+def g:RequireLangServer(name: string): bool
+  if !name->executable()
+    writefile([$'FAIL: Language server "{name}" is not installed'],
+	      'results.txt')
+    qall!
+  endif
+  return true
+enddef
+
 # vim: tabstop=8 shiftwidth=2 softtabstop=2 noexpandtab
