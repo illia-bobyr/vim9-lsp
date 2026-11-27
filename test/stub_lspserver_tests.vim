@@ -1868,8 +1868,8 @@ def g:Test_ServerExit_Unexpected_IgnoresLateMessages()
   delete(msgfile)
 enddef
 
-# ":LspServer restart" starts the server again after it has exited and
-# ":LspServer stop" removes the symbol highlights
+# ":LspServer restart" replaces the server with a new one, without waiting for
+# the old one to exit, and ":LspServer stop" removes the symbol highlights
 def g:Test_RestartServer()
   if exepath('python3')->empty()
     return
@@ -1895,26 +1895,31 @@ def g:Test_RestartServer()
   :messages clear
   :LspServer restart
 
-  assert_equal(0, WaitForJobExit(job))
-  sleep 100m
+  var newServer = lsp.Server()
+  assert_notequal(lspserver.id, newServer.id)
+  assert_true(newServer.running)
+  assert_false(lspserver.running)
 
-  assert_true(lspserver.running)
-  assert_true(lspserver.ready)
-  assert_notequal(job, lspserver.job)
-  assert_equal('run', lspserver.job->job_status())
-  assert_equal(lspserver.id, lsp.Server().id)
+  assert_equal(0, WaitForJobExit(job))
+  g:WaitForAssert(() => assert_true(newServer.ready))
+  assert_equal('run', newServer.job->job_status())
 
   assert_notmatch('Warn:\|Error:', execute('messages'))
 
-  assert_equal(['initialize', 'initialized', 'shutdown', 'exit',
-		'initialize', 'initialized'],
-	       logfile->readfile()->map((_, line) => line->json_decode().method))
+  # Both servers write to the log file: the messages of the new server can
+  # come before the "exit" of the old one.
+  var methods = logfile->readfile()
+    ->map((_, line) => line->json_decode().method)
+  assert_equal(['initialize', 'initialized'], methods[: 1])
+  assert_equal(['exit', 'initialize', 'initialized', 'shutdown'],
+	       methods[2 :]->sort())
+  assert_true(methods->index('shutdown') < methods->index('exit'))
 
   # Stopping the server removes the symbol highlights
   setline(1, 'abc')
   prop_add(1, 1, {type: 'LspTextRef', length: 3})
 
-  job = lspserver.job
+  job = newServer.job
   :LspServer stop
 
   assert_equal([], prop_list(1))
@@ -2485,28 +2490,34 @@ def g:Test_RestartServer_BuffersOfOtherFiletype()
   :messages clear
   :LspServer restart
 
+  var newServer = lsp.Server()
+  assert_notequal(lspserver.id, newServer.id)
   assert_equal(0, WaitForJobExit(job))
+  g:WaitForAssert(() => assert_true(newServer.ready))
   sleep 100m
 
-  assert_true(lspserver.ready)
   assert_notmatch('Warn:\|Error:', execute('messages'))
-  assert_equal([lspserver.id],
+  assert_equal([newServer.id],
 	       buf.BufLspServersGet(bnrb)->mapnew((_, srv) => srv.id))
 
-  # The buffers are closed in any order
   var log = StubServerLog(logfile)
-  assert_equal(['textDocument/didClose Xstub_restartfta.txt',
-		'textDocument/didClose Xstub_restartftb.txt'],
-	       log->remove(4, 5)->sort())
   assert_equal(['initialize', 'initialized',
 		'textDocument/didOpen Xstub_restartftb.txt',
+		'textDocument/didOpen Xstub_restartfta.txt'], log->remove(0, 3))
+  # Both servers write to the log file: the messages of the new server can
+  # come before those of the old one.  The buffers are closed in any order.
+  var oldMethods = '^\(textDocument/didClose\|shutdown\|exit\)'
+  var oldLog = log->copy()->filter((_, m) => m =~ oldMethods)
+  assert_equal(['textDocument/didClose Xstub_restartfta.txt',
+		'textDocument/didClose Xstub_restartftb.txt'],
+	       oldLog->remove(0, 1)->sort())
+  assert_equal(['shutdown', 'exit'], oldLog)
+  assert_equal(['initialize', 'initialized',
 		'textDocument/didOpen Xstub_restartfta.txt',
-		'shutdown', 'exit',
-		'initialize', 'initialized',
-		'textDocument/didOpen Xstub_restartfta.txt',
-		'textDocument/didOpen Xstub_restartftb.txt'], log)
+		'textDocument/didOpen Xstub_restartftb.txt'],
+	       log->filter((_, m) => m !~ oldMethods))
 
-  job = lspserver.job
+  job = newServer.job
   :LspServer stop
   WaitForJobExit(job)
 
