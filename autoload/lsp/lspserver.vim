@@ -45,11 +45,12 @@ const STOP_EXIT_GRACE_MSEC = 100
 const STOP_KILL_TIMEOUT_MSEC = 2000
 
 # Returns true if the messages from the job "job" of the LSP server are
-# ignored: the server was asked to stop, or "job" is an old job replaced by a
-# new one.  Handling them could e.g. bring back the diagnostics of the buffers
-# removed from the server, or apply its edits.
+# ignored: the server was asked to stop, its job has exited (Vim can still
+# deliver the messages the job sent before), or "job" is an old job replaced by
+# a new one.  Handling them could e.g. bring back the diagnostics of the
+# buffers removed from the server, or apply its edits.
 def IgnoreMessagesFrom(lspserver: dict<any>, job: job): bool
-  return lspserver.stopRequested || job != lspserver.job
+  return lspserver.stopRequested || lspserver.jobExited || job != lspserver.job
 enddef
 
 # Trace the ignored message "msg" received on the channel "chan" (see
@@ -119,6 +120,7 @@ def Exit_cb(lspserver: dict<any>, job: job, status: number): void
   lspserver.pendingPullBufnrs = {}
   lspserver.running = false
   lspserver.ready = false
+  lspserver.jobExited = true
 
   # Its diagnostics would not be updated anymore
   diag.DiagRemoveServer(lspserver.id)
@@ -145,6 +147,7 @@ def StartServer(lspserver: dict<any>, bnr: number): number
 
   lspserver.data = ''
   lspserver.stopRequested = false
+  lspserver.jobExited = false
   lspserver.stoppedCbs = []
   lspserver.caps = {}
   lspserver.omniCompletePending = false
@@ -2757,6 +2760,7 @@ export def NewLspServer(serverParams: dict<any>): dict<any>
     ready: false,
     stoppedByUser: false,
     stopRequested: false,
+    jobExited: false,
     stoppedCbs: [],
     job: v:none,
     data: '',
