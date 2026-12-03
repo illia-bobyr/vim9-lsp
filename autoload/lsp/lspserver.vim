@@ -119,6 +119,9 @@ def Exit_cb(lspserver: dict<any>, job: job, status: number): void
   lspserver.pendingPullBufnrs = {}
   lspserver.running = false
   lspserver.ready = false
+
+  # Its diagnostics would not be updated anymore
+  diag.DiagRemoveServer(lspserver.id)
 enddef
 
 # Start a LSP server
