@@ -2,13 +2,15 @@
 """Stub language server used to test stopping a language server.
 
 Usage: stub_lspserver.py {logfile} [--ignore-exit]
-                         [--send-on-shutdown {msgfile}]
+                         [--send-on-shutdown {msgfile}] [--crash-with {msgfile}]
 
 Each received message is appended to {logfile} as a line of JSON.  A
 "shutdown" request with a "params" member is rejected, like strict servers
 do.  With --ignore-exit the server exits only when stdin is closed.  With
 --send-on-shutdown the messages in {msgfile}, one JSON object per line, are
-sent before the reply to "shutdown".
+sent before the reply to "shutdown".  With --crash-with the messages in
+{msgfile} are sent when the "$/crash" notification is received, and then the
+server exits with status 1.
 """
 import json
 import sys
@@ -36,14 +38,20 @@ def send_message(msg):
     sys.stdout.buffer.flush()
 
 
+def option_messages(option):
+    """The messages in the file given after the command line option "option"."""
+    if option not in sys.argv:
+        return []
+    msgfile = sys.argv[sys.argv.index(option) + 1]
+    with open(msgfile) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
 def main():
     logfile = sys.argv[1]
     ignore_exit = '--ignore-exit' in sys.argv
-    late_msgs = []
-    if '--send-on-shutdown' in sys.argv:
-        msgfile = sys.argv[sys.argv.index('--send-on-shutdown') + 1]
-        with open(msgfile) as f:
-            late_msgs = [json.loads(line) for line in f if line.strip()]
+    late_msgs = option_messages('--send-on-shutdown')
+    crash_msgs = option_messages('--crash-with')
     shutdown_ok = False
     while True:
         msg = read_message()
@@ -65,6 +73,10 @@ def main():
                 send_message({'id': msg['id'], 'result': None})
         elif method == 'exit' and not ignore_exit:
             break
+        elif method == '$/crash':
+            for crash_msg in crash_msgs:
+                send_message(crash_msg)
+            sys.exit(1)
         elif 'id' in msg and method:
             send_message({'id': msg['id'], 'error': {
                 'code': -32601, 'message': 'Method not found'}})

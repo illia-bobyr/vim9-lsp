@@ -1823,6 +1823,51 @@ def g:Test_ServerExit_Unexpected_RemovesDiagnostics()
   DiagsOfTwoServersCleanup()
 enddef
 
+# The messages that a server sent before it exited unexpectedly, but that Vim
+# delivers after the exit, are ignored: they would bring back the diagnostics
+# removed when it exited.  Handling the diagnostics is slowed down, so that Vim
+# notices the exit while some of them are still to be handled.
+def g:Test_ServerExit_Unexpected_IgnoresLateMessages()
+  if exepath('python3')->empty()
+    return
+  endif
+
+  :new Xstub_crash.txt
+  setline(1, 'abc')
+  var bnr = bufnr()
+  var range = {start: {line: 0, character: 0}, end: {line: 0, character: 0}}
+  var msg = {method: 'textDocument/publishDiagnostics',
+	     params: {uri: util.LspBufnrToUri(bnr),
+		      diagnostics: [{range: range, severity: 1, message: 'late'}]}}
+  var msgfile = 'Xstub_crash_msgs.json'
+  writefile(repeat([msg->json_encode()], 30), msgfile)
+  var logfile = 'Xstub_crash.log'
+  var lspserver = StartStubServer(logfile, ['--crash-with', msgfile])
+  # Busy: ":sleep" would let Vim deliver the next message meanwhile
+  lspserver.processDiagHandler = (diags: list<dict<any>>): list<dict<any>> => {
+    var start = reltime()
+    while start->reltime()->reltimefloat() < 0.01
+    endwhile
+    return diags
+  }
+  var job = lspserver.job
+
+  :messages clear
+  lspserver.sendNotification('$/crash', {})
+  assert_equal(1, WaitForJobExit(job))
+  g:WaitForAssert(() => assert_false(lspserver.running))
+  # Let Vim deliver the remaining messages
+  sleep 500m
+
+  assert_match('LSP server (stub) exited with status 1', execute('messages'))
+  assert_equal([], diag.GetDiagsForBuf(bnr))
+  assert_equal([], DiagSignLines(bnr))
+
+  :%bw!
+  delete(logfile)
+  delete(msgfile)
+enddef
+
 # ":LspServer restart" starts the server again after it has exited and
 # ":LspServer stop" removes the symbol highlights
 def g:Test_RestartServer()
