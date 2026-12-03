@@ -1803,6 +1803,26 @@ def g:Test_ServerExit_Unexpected()
   delete(logfile)
 enddef
 
+# A server exiting unexpectedly has its diagnostics removed from all the
+# buffers, like a stopped server (see Test_StopServer_RemovesDiagnostics())
+def g:Test_ServerExit_Unexpected_RemovesDiagnostics()
+  if exepath('python3')->empty()
+    return
+  endif
+
+  var [lspserver, bnr, unloadedBnr] = DiagsOfTwoServers()
+  var job = lspserver.job
+  :messages clear
+  job->job_stop('kill')
+  WaitForJobExit(job)
+  sleep 50m
+
+  assert_false(lspserver.running)
+  AssertOtherServerDiags(bnr, unloadedBnr)
+
+  DiagsOfTwoServersCleanup()
+enddef
+
 # ":LspServer restart" starts the server again after it has exited and
 # ":LspServer stop" removes the symbol highlights
 def g:Test_RestartServer()
@@ -2125,26 +2145,19 @@ def DiagSignLines(bnr: number): list<number>
     ->mapnew((_, sign) => sign.lnum)
 enddef
 
-# Stopping a server removes its diagnostics from all the buffers, also from
-# the buffers it is not attached to, without loading them.  The diagnostics of
-# the other servers, and their signs, stay.
-def g:Test_StopServer_RemovesDiagnostics()
-  if exepath('python3')->empty()
-    return
-  endif
-
+# Create a loaded buffer and a buffer that is not loaded, with the diagnostics
+# of the stub language server for their first line, and of another server for
+# their second line.  Returns the stub server and the numbers of the two
+# buffers.
+def DiagsOfTwoServers(): list<any>
   :new Xstub_diag.txt
   setline(1, ['abc', 'def'])
   var bnr = bufnr()
-  var unloadedFile = 'Xstub_diag_unloaded.txt'
-  writefile(['abc', 'def'], unloadedFile)
-  var unloadedBnr = bufadd(unloadedFile)
-  var logfile = 'Xstub_stop.log'
-  var lspserver = StartStubServer(logfile)
+  writefile(['abc', 'def'], 'Xstub_diag_unloaded.txt')
+  var unloadedBnr = bufadd('Xstub_diag_unloaded.txt')
+  var lspserver = StartStubServer('Xstub_diag.log')
   var otherServer = MakeTestLspServer([])
 
-  # The diagnostics of the server for the first line of both buffers, and of
-  # the other server for their second line
   for [srv, b, line] in [[lspserver, bnr, 0], [lspserver, unloadedBnr, 0],
 			 [otherServer, bnr, 1], [otherServer, unloadedBnr, 1]]
     var pos = {line: line, character: 0}
@@ -2158,21 +2171,44 @@ def g:Test_StopServer_RemovesDiagnostics()
   assert_equal([1, 2], DiagSignLines(unloadedBnr))
   assert_equal(2, diag.GetDiagsForBuf(unloadedBnr)->len())
 
+  return [lspserver, bnr, unloadedBnr]
+enddef
+
+# Assert that only the diagnostics of the other server of DiagsOfTwoServers()
+# stay, with their signs, and that the buffer that is not loaded is still not
+# loaded
+def AssertOtherServerDiags(bnr: number, unloadedBnr: number)
+  for b in [bnr, unloadedBnr]
+    assert_equal([1], diag.GetDiagsForBuf(b)
+      ->mapnew((_, d) => d.range.start.line))
+    assert_equal([2], DiagSignLines(b))
+  endfor
+  assert_false(unloadedBnr->bufloaded())
+enddef
+
+# Remove the buffers and the files of DiagsOfTwoServers()
+def DiagsOfTwoServersCleanup()
+  :%bw!
+  delete('Xstub_diag.log')
+  delete('Xstub_diag_unloaded.txt')
+enddef
+
+# Stopping a server removes its diagnostics from all the buffers, also from
+# the buffers it is not attached to, without loading them.  The diagnostics of
+# the other servers, and their signs, stay.
+def g:Test_StopServer_RemovesDiagnostics()
+  if exepath('python3')->empty()
+    return
+  endif
+
+  var [lspserver, bnr, unloadedBnr] = DiagsOfTwoServers()
   var job = lspserver.job
   lspserver.stopServer()
 
-  assert_equal([1], diag.GetDiagsForBuf(bnr)
-    ->mapnew((_, d) => d.range.start.line))
-  assert_equal([2], DiagSignLines(bnr))
-  assert_equal([1], diag.GetDiagsForBuf(unloadedBnr)
-    ->mapnew((_, d) => d.range.start.line))
-  assert_equal([2], DiagSignLines(unloadedBnr))
-  assert_false(unloadedBnr->bufloaded())
+  AssertOtherServerDiags(bnr, unloadedBnr)
   assert_equal(0, WaitForJobExit(job))
 
-  :%bw!
-  delete(logfile)
-  delete(unloadedFile)
+  DiagsOfTwoServersCleanup()
 enddef
 
 # Only here to because the test runner needs it
